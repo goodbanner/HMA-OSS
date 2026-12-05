@@ -13,6 +13,8 @@ import org.frknkrc44.hma_oss.zygote.util.SystemConfigUtils.systemPermissions
 import org.frknkrc44.hma_oss.zygote.util.ZLUtils.dumpArgs
 import org.frknkrc44.hma_oss.zygote.util.ZLUtils.getArgument
 import org.frknkrc44.hma_oss.zygote.util.ZygoteConstants.ACTIVITY_MANAGER_SERVICE_CLASS
+import org.frknkrc44.hma_oss.zygote.util.ZygoteConstants.COMPUTER_ENGINE_CLASS
+import org.frknkrc44.hma_oss.zygote.util.ZygoteConstants.IPACKAGE_MANAGER_BASE_CLASS
 import org.frknkrc44.hma_oss.zygote.util.ZygoteConstants.PERMISSION_MANAGER_SERVICE_CLASS
 
 /**
@@ -29,6 +31,20 @@ import org.frknkrc44.hma_oss.zygote.util.ZygoteConstants.PERMISSION_MANAGER_SERV
  */
 class PermissionManagerHook : PmsHookTargetBase() {
     override val TAG = "PermissionManagerHook"
+
+    private companion object {
+        private const val METHOD_CHECK_UID_PERMISSION = "checkUidPermission"
+
+        /**
+         * Same lookup order used by [findAltMethod]: the first class that declares the method
+         * is the only one hooked, the others are just fallbacks for other releases.
+         */
+        private val CHECK_UID_PERMISSION_CLASSES = arrayOf(
+            IPACKAGE_MANAGER_BASE_CLASS,
+            COMPUTER_ENGINE_CLASS,
+            PERMISSION_MANAGER_SERVICE_CLASS,
+        )
+    }
 
     @Suppress("PrivatePropertyName")
     private val FULLER_PERMISSIONS =
@@ -61,9 +77,17 @@ class PermissionManagerHook : PmsHookTargetBase() {
                 )
             }
 
+            // older builds moved `checkUidPermission` out of PermissionManagerService
+            val checkUidPermissionClasses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                CHECK_UID_PERMISSION_CLASSES
+            } else {
+                arrayOf(PERMISSION_MANAGER_SERVICE_CLASS)
+            }
+
             hookAfter(
-                PERMISSION_MANAGER_SERVICE_CLASS,
-                "checkUidPermission",
+                checkUidPermissionClasses,
+                arrayOf(METHOD_CHECK_UID_PERMISSION),
+                isDisabled = ::isCheckUidPermissionDisabled,
             ) { methodName, frame, hookData ->
                 if (hookData.result == PackageManager.PERMISSION_DENIED) return@hookAfter
 
@@ -92,6 +116,15 @@ class PermissionManagerHook : PmsHookTargetBase() {
             }
         }
     }
+
+    /**
+     * The array overload records the hook on the class that actually declares the method, so a
+     * disabled entry stored against any of the candidate classes must still disable it.
+     */
+    private fun isCheckUidPermissionDisabled(clazz: String): Boolean =
+        config.disabledHooks.any {
+            it.className == clazz && it.methodName == METHOD_CHECK_UID_PERMISSION
+        }
 
     /**
      * This is a replica of https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r1/services/permission/java/com/android/server/permission/access/permission/PermissionService.kt#627

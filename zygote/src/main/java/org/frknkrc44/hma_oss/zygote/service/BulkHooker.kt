@@ -144,8 +144,12 @@ class BulkHooker {
         methodNames: Array<String>,
         argumentCount: Int = PARAMETER_COUNT_UNKNOWN,
         handleAfterThrows: Boolean = false,
+        isDisabled: (clazz: String) -> Boolean = { false },
         crossinline hook: (methodName: String, frame: EmulatedStackFrame, hookData: HookData) -> Unit,
-    ) = findAltMethod(clazzNames, methodNames, argumentCount)?.let { executable ->
+    ) = if (clazzNames.any(isDisabled)) {
+        logI(ZygoteEntry.TAG) { "Disabled hook: ${clazzNames.contentToString()} -> ${methodNames.contentToString()}" }
+        null
+    } else findAltMethod(clazzNames, methodNames, argumentCount)?.let { executable ->
         addHookOnMethod(executable) { original, frame ->
             val methodName = executable.name
 
