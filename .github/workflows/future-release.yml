@@ -1,0 +1,199 @@
+name: Future release
+
+on:
+  push:
+    branches: [ future ]
+    paths-ignore:
+      - '**.md'
+      - 'fastlane/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: future-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/future'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GITHUB_HEAD_REF: future
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v6
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Test release verification
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
+
+      - name: Restore fallback signing key
+        id: signing-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.android/debug.keystore
+          key: hma-future-signing-v1-${{ runner.os }}
+
+      - name: Prepare signing and public certificate
+        env:
+          KEY_STORE: ${{ secrets.KEY_STORE }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ALIAS_KEY_PASSWORD }}
+          SIGNING_CACHE_HIT: ${{ steps.signing-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hma-verification" "$HOME/.android"
+          if [[ -n "$KEY_STORE" ]]; then
+            : "${KEY_STORE_PASSWORD:?KEY_STORE_PASSWORD must accompany KEY_STORE}"
+            : "${KEY_ALIAS:?ALIAS must accompany KEY_STORE}"
+            : "${KEY_PASSWORD:?ALIAS_KEY_PASSWORD must accompany KEY_STORE}"
+            printf '%s' "$KEY_STORE" | base64 --decode > "$RUNNER_TEMP/hma-signing.jks"
+            export HMA_KEYSTORE="$RUNNER_TEMP/hma-signing.jks"
+            export HMA_STORE_PASS="$KEY_STORE_PASSWORD"
+            export HMA_KEY_ALIAS="$KEY_ALIAS"
+            export HMA_KEY_PASS="$KEY_PASSWORD"
+            printf 'SIGNING_MODE=repository-key\n' >> "$GITHUB_ENV"
+          else
+            if [[ ! -f "$HOME/.android/debug.keystore" ]]; then
+              keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+                -alias androiddebugkey -storepass android -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname 'CN=Android Debug,O=Android,C=US'
+            fi
+            export HMA_KEYSTORE="$HOME/.android/debug.keystore"
+            export HMA_STORE_PASS=android
+            export HMA_KEY_ALIAS=androiddebugkey
+            export HMA_KEY_PASS=android
+            printf 'SIGNING_MODE=debug-key-fallback\n' >> "$GITHUB_ENV"
+          fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          def escape(value):
+              return (value.replace('\\', '\\\\').replace('\n', '\\n')
+                      .replace('\r', '\\r').replace('\t', '\\t')
+                      .replace('=', '\\=').replace(':', '\\:').replace(' ', '\\ '))
+
+          values = {
+              'fileDir': os.environ['HMA_KEYSTORE'],
+              'storePassword': os.environ['HMA_STORE_PASS'],
+              'keyAlias': os.environ['HMA_KEY_ALIAS'],
+              'keyPassword': os.environ['HMA_KEY_PASS'],
+          }
+          Path('local.properties').write_text(
+              ''.join(f'{key}={escape(value)}\n' for key, value in values.items()),
+              encoding='utf-8')
+          PY
+          keytool -exportcert -keystore "$HMA_KEYSTORE" \
+            -storepass:env HMA_STORE_PASS -alias "$HMA_KEY_ALIAS" \
+            -file "$RUNNER_TEMP/hma-verification/signing-certificate.der"
+          printf 'Fallback signing cache restored: %s\n' "$SIGNING_CACHE_HIT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build release manager and module
+        run: ./gradlew :app:assembleRelease :zygote:assembleRelease --no-daemon --console=plain
+
+      - name: Verify release artifacts and certificate
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find app/build/outputs/apk/release -maxdepth 1 -name '*-release.apk' -type f)
+          mapfile -t modules < <(find zygote/build/outputs/magisk/release -maxdepth 1 -name '*-release.zip' -type f)
+          mapfile -t magic < <(find zygote/build/generated -path '*/generateReleaseSignInfo/*' -name Magic.java -type f)
+          [[ ${#apks[@]} == 1 && ${#modules[@]} == 1 && ${#magic[@]} == 1 ]]
+          apksigner=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)
+          [[ -n "$apksigner" ]]
+          verification="$RUNNER_TEMP/hma-verification"
+          cp "${apks[0]}" "${modules[0]}" "$verification/"
+          cp "${magic[0]}" "$verification/Magic.java"
+          cp app/build/outputs/apk/release/output-metadata.json "$verification/"
+          python3 scripts/verify_release.py \
+            --apk "$verification/$(basename "${apks[0]}")" \
+            --module "$verification/$(basename "${modules[0]}")" \
+            --magic "$verification/Magic.java" \
+            --certificate "$verification/signing-certificate.der" \
+            --apksigner "$apksigner" --commit "$GITHUB_SHA" \
+            --output "$verification/verification.json" \
+            --checksums "$verification/SHA256SUMS"
+          mkdir -p "$verification/mappings"
+          cp app/build/outputs/mapping/release/mapping.txt "$verification/mappings/manager.txt"
+          cp zygote/build/outputs/mapping/release/mapping.txt "$verification/mappings/module.txt"
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          root = Path(os.environ['RUNNER_TEMP']) / 'hma-verification'
+          report = {
+              'commit': os.environ['GITHUB_SHA'],
+              'ref': os.environ['GITHUB_REF'],
+              'run': f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              'signing_mode': os.environ['SIGNING_MODE'],
+              'jdk': '21',
+              'tasks': [':app:assembleRelease', ':zygote:assembleRelease'],
+              'version_code_basis': {
+                  'ref': 'refs/remotes/origin/master',
+                  'sha': subprocess.check_output(['git', 'rev-parse', 'refs/remotes/origin/master'], text=True).strip(),
+                  'count': int(subprocess.check_output(['git', 'rev-list', 'refs/remotes/origin/master', '--count'], text=True)),
+              },
+          }
+          (root / 'build-info.json').write_text(json.dumps(report, indent=2) + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
+              stream.write(f"\nRelease artifacts verified for `{report['commit']}`.\n\nSigning: `{report['signing_mode']}`.\n\n")
+              stream.write('```\n' + (root / 'SHA256SUMS').read_text() + '```\n')
+          PY
+
+      - name: Upload release manager
+        uses: actions/upload-artifact@v7
+        with:
+          name: future-release-manager-${{ github.sha }}
+          path: app/build/outputs/apk/release/*-release.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload release module
+        uses: actions/upload-artifact@v7
+        with:
+          name: future-release-module-${{ github.sha }}
+          path: zygote/build/outputs/magisk/release/*-release.zip
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload verification and mappings
+        uses: actions/upload-artifact@v7
+        with:
+          name: future-release-verification-${{ github.sha }}
+          path: ${{ runner.temp }}/hma-verification/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Remove temporary signing configuration
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          for path in (Path.cwd() / 'local.properties', Path(os.environ['RUNNER_TEMP']) / 'hma-signing.jks'):
+              path.unlink(missing_ok=True)
+          PY

@@ -45,6 +45,12 @@
 
 本地为 aarch64 宿主，历史 Android 工具链不在本次工作区，使用 GitHub Actions 的 Ubuntu / JDK 21 环境构建。release 变体保持上游 R8 与资源压缩设置。
 
+新增独立的 [Future release 工作流](../../.github/workflows/future-release.yml)，对 `future` 的代码推送自动构建，也支持手动运行。只执行 `:app:assembleRelease :zygote:assembleRelease`，不复用上游 Main 的混合变体发布步骤，不创建或移动发布标签。仅 Markdown 的记录提交不重新编译。
+
+工作流优先使用仓库已有 `KEY_STORE` / `KEY_STORE_PASSWORD` / `ALIAS` / `ALIAS_KEY_PASSWORD` 签名配置；没有配置时沿用上游默认的 debug-key fallback，并缓存该密钥。即使输出为 release 变体，也必须在结果中标明实际签名方式。缓存被清理后 fallback 证书可能改变，不能承诺旧安装包可直接覆盖升级。
+
+[发行核验脚本](../../scripts/verify_release.py) 自动检查 APK v2 及以上签名、实际证书与 Magic 字节、ZIP 内 manager APK 与独立 APK、管理器和模块版本及 SHA-256。工作流上传独立 APK、模块 ZIP 和自包含验证材料，材料只含公开证书、摘要、元数据及映射，不含私钥。
+
 构建任务、确切提交、产物 SHA-256、实际签名证书和 Magic 一致性将在构建完成后追加到本节。构建成功不代表已完成真机安装验证。
 
 ## 下次同步时的注意点
@@ -54,3 +60,4 @@
 3. 沿用上游的新 UID 查询缓存接口，不要恢复旧双参数函数。
 4. 上游新缓存对共享 UID 新成员或分用户卸载可能存在失效缺口，尚未做真机因果验证；本轮未扩改上游行为。后续设备测试应覆盖这两种包事件和旧 PMS / `argumentCount=-1` 禁用配置。
 5. 确认实际证书，保证 manager APK、模块内 manager APK 和生成的 Magic 逐字节一致。release 构建类型不等同于上游官方签名。
+6. 维护本轮新增的专用 workflow、核验脚本及更新记录；这些是 fork 构建辅助内容，后续合并上游时也需要检查。验证材料中的 `SHA256SUMS` 可在同目录执行 `sha256sum -c SHA256SUMS` 复核。
