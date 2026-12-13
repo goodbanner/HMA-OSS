@@ -11,7 +11,6 @@ import org.frknkrc44.hma_oss.zygote.util.CollectionUtils.firstOrNullWithType
 import org.frknkrc44.hma_oss.zygote.util.CollectionUtils.lastOrNullWithType
 import org.frknkrc44.hma_oss.zygote.util.Logcat.logD
 import org.frknkrc44.hma_oss.zygote.util.Logcat.logI
-import org.frknkrc44.hma_oss.zygote.util.ServiceUtils.getPackagesForUidLocal
 import org.frknkrc44.hma_oss.zygote.util.ZLUtils.dumpArgs
 import org.frknkrc44.hma_oss.zygote.util.ZLUtils.getObjectField
 import org.frknkrc44.hma_oss.zygote.util.ZLUtils.setObjectField
@@ -136,7 +135,7 @@ class UsageStatsHook : IFrameworkHook {
                 USAGE_STATS_BINDER_SERVICE_CLASS,
                 "getAppStandbyBucket",
             ) { methodName, frame, hookData ->
-                val caller = getPackagesForUidLocal(pms).firstOrNull {
+                val caller = getPackagesForUidLocal().firstOrNull {
                     service.isHookEnabled(it)
                 } ?: return@hookAfter
 
@@ -161,7 +160,7 @@ class UsageStatsHook : IFrameworkHook {
                 val list = result.list
                 if (list.isEmpty()) return@hookAfter
 
-                val caller = getPackagesForUidLocal(pms).firstOrNull {
+                val caller = getPackagesForUidLocal().firstOrNull {
                     service.isHookEnabled(it)
                 } ?: return@hookAfter
 
@@ -183,7 +182,7 @@ class UsageStatsHook : IFrameworkHook {
                 USAGE_STATS_BINDER_SERVICE_CLASS,
                 "isAppInactive",
             ) { methodName, frame, hookData ->
-                val caller = getPackagesForUidLocal(pms).firstOrNull {
+                val caller = getPackagesForUidLocal().firstOrNull {
                     service.isHookEnabled(it)
                 } ?: return@hookAfter
 
@@ -215,9 +214,9 @@ class UsageStatsHook : IFrameworkHook {
         val pool = (getObjectField(events, "mStringPool") as? Array<String> ?: emptyArray()).toMutableSet()
         val poolToRemove = mutableSetOf<String>()
         val filtered = eventsList.filterNotTo(mutableListOf()) { event ->
-            (service.shouldHide(caller, event.packageName)).apply {
+            (service.shouldHideMultiple(caller, event.packageName, event.getTaskRootPackage())).apply {
                 if (this) {
-                    poolToRemove.add(event.packageName)
+                    event.packageName?.let { poolToRemove.add(it) }
                     event.className?.let { poolToRemove.add(it) }
                     event.getTaskRootPackage()?.let { poolToRemove.add(it) }
                     event.getTaskRootClass()?.let { poolToRemove.add(it) }
@@ -228,6 +227,13 @@ class UsageStatsHook : IFrameworkHook {
         val count = eventsList.size - filtered.size
         if (count > 0) {
             if (poolToRemove.isNotEmpty()) {
+                for (event in filtered) {
+                    event.packageName?.let { poolToRemove.remove(it) }
+                    event.className?.let { poolToRemove.remove(it) }
+                    event.getTaskRootPackage()?.let { poolToRemove.remove(it) }
+                    event.getTaskRootClass()?.let { poolToRemove.remove(it) }
+                }
+
                 pool.removeAll(poolToRemove)
             }
 
@@ -239,7 +245,10 @@ class UsageStatsHook : IFrameworkHook {
 
             setObjectField(events, "mEventsToWrite", filtered)
             AndroidUnsafe.putInt(events, mEventCountOffset, filtered.size)
-            setObjectField(events, "mStringPool", pool.toTypedArray())
+
+            if (pool.isNotEmpty()) {
+                setObjectField(events, "mStringPool", pool.toTypedArray())
+            }
         }
     }
 

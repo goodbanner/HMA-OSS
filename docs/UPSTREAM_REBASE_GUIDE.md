@@ -4,19 +4,23 @@
 
 ## 基线与归属
 
-- 上游基线（定制前）：`16548b68061f33f766e60ff0db58ef2e889362d8`（`Write ProcessParams wrapper for Android 18`）
-- 本仓库定制提交：`9e6c3f2 fix(future): make local.properties optional and migrate checkUidPermission hook`
+- 当前同步的上游基线：`5ccb9a7d72e8c9b92eab2fdb107d9b5ef4b1d736`（2026-12-11，合并 `master` 到 `future`）。
+- 原始定制前基线：`16548b68061f33f766e60ff0db58ef2e889362d8`（`Write ProcessParams wrapper for Android 18`）。
+- 原始定制提交：`9e6c3f2 fix(future): make local.properties optional and migrate checkUidPermission hook`；同步前 fork 顶点为 `d0d59f34fb6cdc97c59f69dcf95560c6898e842f`。
 - 上游父仓库：`frknkrc44/HMA-OSS`；本仓库是 `goodbanner/HMA-OSS` fork。
-- 定制只动了 **4 个文件**。先 `git diff 16548b68..HEAD` 看现成差异；若上游未碰这 4 处，直接 cherry-pick / rebase 即可，不需要手工移植。
+- 2026-12-13 同步采用 `git merge --no-commit --no-ff upstream/future`，完成审查后用户已确认提交、推送到 `future`，并构建 release 新包；本次变更及构建结果持续记录在 [`history/2026-12-13-future-sync.md`](history/2026-12-13-future-sync.md)。
+- 定制代码仍只涉及 **4 个文件**，外加本指南。下面的 `git diff <基线> -- <文件>` 同时适用于待提交工作树和后续已提交状态；若要只看已提交版本，在路径分隔符 `--` 前补上 `HEAD`。
 
 ```bash
 git fetch upstream future            # 若已配置 upstream 远端
-git diff 16548b68061f33f766e60ff0db58ef2e889362d8..HEAD -- \
+git diff 5ccb9a7d72e8c9b92eab2fdb107d9b5ef4b1d736 -- \
   build.gradle.kts \
   zygote/src/main/java/org/frknkrc44/hma_oss/zygote/util/ZygoteConstants.kt \
   zygote/src/main/java/org/frknkrc44/hma_oss/zygote/hook/PermissionManagerHook.kt \
   zygote/src/main/java/org/frknkrc44/hma_oss/zygote/service/BulkHooker.kt
 ```
+
+本轮上游仍未实现可选 `local.properties`、`IPackageManagerBase` 候选类和数组 Hook 禁用兼容，因此全部保留。上游把 UID 包名查询从 `ServiceUtils.getPackagesForUidLocal(pms, uid)` 迁到 `IFrameworkHook.getPackagesForUidLocal(uid)` 并增加缓存；权限 Hook 的两个目标 UID 查询已采用新接口。`BulkHooker` 的 `skipAfter` 支持和 Android 12 及更早版本构造器 Hook 的新行为也保持上游版本。
 
 ## 四处改动，为什么要保留
 
@@ -53,7 +57,7 @@ private val CHECK_UID_PERMISSION_CLASSES = arrayOf(
 )
 ```
 
-- `load()` 中的版本门与调用（**AMS 那段 `checkPermissionForDevice`/`checkPermission` Hook 是上游新增的独立逻辑，原样保留，不要合并、不要移动**）：
+- `load()` 中的候选类版本门与调用（**AMS 那段 `checkPermissionForDevice`/`checkPermission` Hook 是上游的独立逻辑，保留新接口和回调语义，不要合并、不要移动**）：
 
 ```kotlin
 // older builds moved `checkUidPermission` out of PermissionManagerService
@@ -68,8 +72,9 @@ hookAfter(
     arrayOf(METHOD_CHECK_UID_PERMISSION),
     isDisabled = ::isCheckUidPermissionDisabled,
 ) { methodName, frame, hookData ->
-    // 回调体逐字保留：DENIED 早退 → firstOrNullWithType<String> 取权限名 →
+    // 保留上游回调语义：DENIED 早退 → firstOrNullWithType<String> 取权限名 →
     // firstWithType<Int> 取 uid → Q 用 args[4] as? Int，否则 Binder.getCallingUid() →
+    // getPackagesForUidLocal(uid).firstOrNull() 采用上游新缓存接口 →
     // applyPackageHidingLambda(..., returnSystemUidGrantedPermission(uid, permissionName))
 }
 ```
@@ -88,7 +93,7 @@ private fun isCheckUidPermissionDisabled(clazz: String): Boolean =
 
 版本门沿用上游 `HMAService.kt` 的 `SDK_INT < CINNAMON_BUN || SDK_INT_FULL < CINNAMON_BUN_2`，**不要放宽**。上游文件头 KDoc 说明 Android 17 QPR2 Beta6 已用 `withFilteredSnapshot` 修复此问题，但 QPR1- 仍受影响，故 Hook 保留。
 
-### 4. `BulkHooker.kt:142`：数组版 `hookAfter` 增加 `isDisabled` 谓词
+### 4. `BulkHooker.kt`：数组版 `hookAfter` 增加 `isDisabled` 谓词
 
 ```kotlin
 inline fun hookAfter(
@@ -114,21 +119,21 @@ inline fun hookAfter(
 
 ## 移植时必须避开的三个坑
 
-1. **`disabledHooks` 的 `argumentCount` 不是通配**：`preAddHook`（`BulkHooker.kt:59-83`）按 `className + methodName + argumentCount` 三字段**严格相等**判定；`-1`（`PARAMETER_COUNT_UNKNOWN`）只是"按方法名不校验参数个数"的查找语义，不会匹配 `argumentCount=3` 的已存禁用项。旧配置里若曾以 `PERMISSION_MANAGER_SERVICE_CLASS / checkUidPermission / -1` 禁用，旧的单类 Hook 会命中；数组版记录的是**实际声明类 + 实际参数数**，故必须用 `isCheckUidPermissionDisabled` 显式按 `className + methodName` 匹配，且**只在 `load()` 内局部跳过**（不能整体早退，否则丢掉上游 AMS Hook）。
-2. **`findAltMethod`（`BulkHooker.kt:306-337`）按顺序找第一个声明该方法的类就返回**：数组顺序即优先级 `IPackageManagerBase → ComputerEngine → PermissionManagerService`；它**不会同时 Hook 三个类**，不要误以为多类数组等于多重 Hook。若上游改变了 `checkUidPermission` 的声明位置，更新数组顺序，但保持回调不变。
+1. **`disabledHooks` 的 `argumentCount` 不是通配**：`preAddHook` 按 `className + methodName + argumentCount` 三字段**严格相等**判定；`-1`（`PARAMETER_COUNT_UNKNOWN`）只是"按方法名不校验参数个数"的查找语义，不会匹配 `argumentCount=3` 的已存禁用项。旧配置里若曾以 `PERMISSION_MANAGER_SERVICE_CLASS / checkUidPermission / -1` 禁用，旧的单类 Hook 会命中；数组版记录的是**实际声明类 + 实际参数数**，故必须用 `isCheckUidPermissionDisabled` 显式按 `className + methodName` 匹配，且**只在 `load()` 内局部跳过**（不能整体早退，否则丢掉上游 AMS Hook）。
+2. **`findAltMethod` 按顺序找第一个可用方法就返回**：数组顺序即优先级 `IPackageManagerBase → ComputerEngine → PermissionManagerService`；每个候选类也会沿父类查找。它**不会同时 Hook 三个类**，不要误以为多类数组等于多重 Hook。若上游改变了 `checkUidPermission` 的声明位置，更新数组顺序，但保持回调语义不变。
 3. **别把补丁扩大成"查空 UID 一律 DENIED"或全局授权**：本补丁只修"隐藏应用列表时，`checkUidPermission` 返回的包名泄露"，回调其余逻辑（`DENIED` 早退、`returnSystemUidGrantedPermission` 的 `systemPermissions` + `FULLER_PERMISSIONS` 映射）必须原样保留。
 
 ## 迁移步骤
 
 1. `git fetch` 新上游；`git diff <old-upstream>..<new-upstream> -- <上述 4 文件>` 看上游是否重写了这些区域。
 2. 若这 4 文件未被上游触碰：直接 `git rebase <new-upstream>`，跳过下面步骤。
-3. 若被触碰：按上面四处逐项对照新代码手工迁移，**回调体和 AMS Hook 保持逐字一致**；优先保留上游的新结构，只叠加差异部分。
-4. 重新构建（见下节），然后核对签名与 Magic 一致性。
-5. 更新本文件顶部的"基线/定制提交"两套 SHA，提交推送，让下一位接手者从新基线开始。
+3. 若被触碰：按上面四处逐项对照新代码迁移，保留上游最新回调和 AMS Hook；优先采用上游新结构，只叠加定制差异。本轮三方合并无文本冲突，但仍需核对新缓存接口。
+4. 用户确认后再提交、推送和构建（见下节），然后核对签名与 Magic 一致性。
+5. 更新本文件顶部的上游基线和同步记录；保留原始定制提交，便于下一次检查归属。
 
 ## 构建与核验（本机 ARM64 / x86 工具链）
 
-本机是 aarch64，AGP 调用的 `aapt2`/`aidl` 等是 x86-64 ELF，需 qemu 包装；本机工具链放在仓库外的 `/root/projects/hma-future-uid-fix/toolchain/`，详细环境坑见记忆库技能页 `hma-oss-upgrade-uid-repair.md`（不在本仓库内）。核心命令：
+历史本机构建记录使用 aarch64 宿主和 qemu 包装的 x86-64 `aapt2`/`aidl`，工具链路径为仓库外的 `/root/projects/hma-future-uid-fix/toolchain/`。2026-12-13 当前工作区未发现这套历史工具链，以下命令仅保留作历史参考。本轮用户已确认使用 GitHub Actions 的 JDK 21 环境构建 release；构建提交、任务链接和证书信息以本次更新记录为准。
 
 ```bash
 cd <repo>
@@ -141,5 +146,6 @@ PATH=/root/projects/hma-future-uid-fix/toolchain/bin:$PATH \
 
 ## 未覆盖/待验
 
+- 源码合并与静态核验已通过；用户确认后继续执行 release 构建、产物签名与 Magic 校验，不能把历史构建结果视为本次验证。后续结果见本次更新记录。
 - 本补丁**未经真机安装验证**；历史验收（API37.0 单 scope 0/5259 discrepancy、Warning 0）属于更早的基线，不能当作本次新上游的因果证明。
-- 本次构建用的是 **debug 签名**（历史正式私钥已不可恢复）。release 变体名不等于正式签名证书；如需正式签名，先补齐 keystore 再重新生成 Magic。
+- 历史构建记录使用 **debug 签名**（当时记录正式私钥已不可恢复）。本轮尚未构建；release 变体名不等于正式签名证书，确认构建时需核对可用证书，并保证 manager APK 与模块内 Magic 一致。

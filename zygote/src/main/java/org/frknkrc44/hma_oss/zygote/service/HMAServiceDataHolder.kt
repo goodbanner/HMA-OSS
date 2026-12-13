@@ -13,8 +13,7 @@ class HMAServiceDataHolder {
 
     private val uidHideCache = ConcurrentHashMap<Int, UidEntry>()
 
-    val spoofedSettingNamesCache = ConcurrentHashMap<String, Set<String>>()
-    val syntheticIdsCache = ConcurrentHashMap<String, Long>()
+    private val uidPackagesCache = ConcurrentHashMap<Int, Array<String>>()
 
     @Volatile
     var presetCache = PresetCache()
@@ -58,10 +57,9 @@ class HMAServiceDataHolder {
         }.queries.add(query)
     }
 
-    fun clearCaches() {
+    fun clearUidCache() {
         uidHideCache.clear()
-        spoofedSettingNamesCache.clear()
-        syntheticIdsCache.clear()
+        uidPackagesCache.clear()
     }
 
     fun increaseFilterCount(
@@ -117,13 +115,17 @@ class HMAServiceDataHolder {
         filterHolder.toString()
     }
 
-    fun getOrPutSyntheticSettingId(
-        caller: String?,
-        database: String,
-        name: String,
-        fallback: () -> Long,
-    ): Long {
-        if (caller == null) return fallback()
-        return syntheticIdsCache.computeIfAbsent("$caller|$database|$name") { fallback() }
+    fun getOrPutUidPackageCache(uid: Int, onRequest: () -> Array<String>?): Array<String> {
+        val cache = uidPackagesCache[uid]
+        if (cache != null) return cache
+
+        val req = onRequest()
+        if (req.isNullOrEmpty()) return arrayOf()
+
+        uidPackagesCache[uid] = req
+        return req
     }
+
+    fun removeUidFromPackageCache(packageName: String) =
+        uidPackagesCache.removeIf { _, packages -> packageName in packages }
 }
