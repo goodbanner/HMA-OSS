@@ -132,6 +132,14 @@ class VerifierTests(unittest.TestCase):
         self.write_signer(exit_code=1)
         self.assert_rejected("verification failed \\(1\\)")
 
+    def test_signer_parse_failure_preserves_tool_and_public_output(self):
+        output = signer_output().replace("Signer #1 certificate", "Unrecognized signer certificate")
+        self.write_signer(output)
+        with self.assertRaises(verifier.VerificationError) as failure:
+            verifier.verify_release(self.args())
+        self.assertIn(str(self.apksigner), str(failure.exception))
+        self.assertIn(output, str(failure.exception))
+
     def test_multiple_and_missing_signers_are_rejected(self):
         for text in (signer_output() + f"Signer #2 certificate SHA-256 digest: {FINGERPRINT}\n",
                      signer_output().replace("Number of signers: 1", "Number of signers: 2"),

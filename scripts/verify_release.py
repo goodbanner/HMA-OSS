@@ -94,7 +94,12 @@ def verify_apk_signature(apksigner, apk):
     if result.returncode != 0:
         details = (result.stderr or result.stdout).strip()
         raise VerificationError(f"apksigner verification failed ({result.returncode}): {details}")
-    digest, schemes = parse_apksigner(result.stdout)
+    try:
+        digest, schemes = parse_apksigner(result.stdout)
+    except VerificationError as exc:
+        raise VerificationError(
+            f"{exc}\napksigner: {apksigner}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        ) from exc
     return {"command": command, "certificate_sha256": digest, "schemes": schemes,
             "stdout": result.stdout, "stderr": result.stderr}
 
