@@ -74,14 +74,30 @@ def parse_apksigner(stdout):
     if not any(int(version.split(".")[0]) >= 2 and result == "true"
                for version, result in schemes.items()):
         raise VerificationError("apksigner did not verify an APK signature scheme v2 or newer")
-    signers = re.findall(
-        r"^Signer #(\d+) certificate SHA-256 digest: ([0-9a-fA-F:]+)\s*$",
+    # Build Tools 37 labels ordinary signers by scheme instead of "Signer #1".
+    # Inspect every certificate line so an unknown/rotated signer cannot hide
+    # beside a recognized one. Source stamps are independent of APK signers.
+    certificates = re.findall(
+        r"^(.+) certificate SHA-256 digest: ([^\r\n]*)\r?$",
         stdout, flags=re.MULTILINE,
     )
-    counts = re.findall(r"^Number of signers: (\d+)\s*$", stdout, flags=re.MULTILINE)
-    if len(signers) != 1 or signers[0][0] != "1" or any(count != "1" for count in counts):
+    signers = [(label, digest.strip()) for label, digest in certificates
+               if label not in ("Source Stamp Signer", "Source Stamp Signer:")]
+    counts = re.findall(r"^Number of signers: ([^\r\n]*)\r?$", stdout, flags=re.MULTILINE)
+    if len(signers) != 1 or counts != ["1"]:
         raise VerificationError("Expected exactly one manager APK signer")
-    digest = signers[0][1].replace(":", "").lower()
+    label, digest = signers[0]
+    if not re.fullmatch(
+            r"Signer #1:?|V2 Signer:|V3\.0 Signer:"
+            r"(?: \(minSdkVersion=\d+, maxSdkVersion=\d+\))?", label):
+        raise VerificationError(f"Unsupported APK signer label: {label}")
+    if any(schemes.get(version) == "true" for version in ("3.1", "3.2")):
+        raise VerificationError("Rotated or hybrid APK signers are not supported")
+    if label.startswith("V2 ") and schemes.get("2") != "true":
+        raise VerificationError("V2 signer label requires a verified v2 signature")
+    if label.startswith("V3.0 ") and schemes.get("3") != "true":
+        raise VerificationError("V3.0 signer label requires a verified v3 signature")
+    digest = digest.replace(":", "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise VerificationError("apksigner returned an invalid certificate SHA-256 digest")
     return digest, {version: result == "true" for version, result in schemes.items()}

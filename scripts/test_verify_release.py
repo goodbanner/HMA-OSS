@@ -124,6 +124,69 @@ class VerifierTests(unittest.TestCase):
         self.write_signer(signer_output(v2=False, v3=True))
         self.assertTrue(verifier.verify_release(self.args())["apksigner"]["schemes"]["3"])
 
+    def test_build_tools_37_single_signer_labels(self):
+        for label, v2, v3 in (("V2 Signer:", True, False),
+                              ("V3.0 Signer:", False, True),
+                              ("V3.0 Signer: (minSdkVersion=28, maxSdkVersion=2147483647)", False, True)):
+            with self.subTest(label=label):
+                output = signer_output(v2=v2, v3=v3).replace("Signer #1", label)
+                self.write_signer(output)
+                self.assertEqual(verifier.verify_release(self.args())["certificate_sha256"], FINGERPRINT)
+
+    def test_real_build_tools_37_output(self):
+        # Captured using Google's Build Tools 37.0.0 on an RSA-signed test ZIP.
+        output = (Path(__file__).parent / "fixtures" / "apksigner-37.0.0.txt").read_text()
+        digest, schemes = verifier.parse_apksigner(output)
+        self.assertEqual(digest, "c7c82458a1b761a16a0edff7a4b4d04b926d0b85678ee4bd5ee26d5c46f8c855")
+        self.assertTrue(schemes["3"])
+        self.assertFalse(schemes["2"])
+
+    def test_real_build_tools_37_ci_manager_output(self):
+        # Actual manager output from GitHub Actions run 49051147405, attempt 2.
+        output = (Path(__file__).parent / "fixtures" / "apksigner-37.0.0-manager.txt").read_text()
+        digest, schemes = verifier.parse_apksigner(output)
+        self.assertEqual(digest, "f14390ddfa7d7dc5d25fa0d84bbb26150a246c7a9fa5ad2fbf71f202c98db0c0")
+        self.assertTrue(schemes["2"])
+        self.assertFalse(schemes["3"])
+
+    def test_colon_hex_crlf_and_source_stamp_do_not_change_signer(self):
+        digest = ":".join(FINGERPRINT[i:i + 2].upper() for i in range(0, 64, 2))
+        output = signer_output(digest).replace("Signer #1", "Signer #1:")
+        output += f"Signer #1: public key SHA-256 digest: {'0' * 64}\n"
+        output += f"Source Stamp Signer: certificate SHA-256 digest: {'0' * 64}\n"
+        self.assertEqual(verifier.parse_apksigner(output.replace("\n", "\r\n"))[0], FINGERPRINT)
+
+    def test_signer_count_must_be_present_once(self):
+        for replacement in ("", "Number of signers: 1\nNumber of signers: 1\n",
+                            "Number of signers: 2\n", "Number of signers: unknown\n"):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(
+                    verifier.VerificationError, "exactly one"):
+                verifier.parse_apksigner(signer_output().replace("Number of signers: 1\n", replacement))
+
+    def test_mixed_or_unknown_signer_labels_are_rejected(self):
+        for label in ("V2 Signer #2:", "V3.0 Signer:", "Unknown Signer:"):
+            with self.subTest(label=label), self.assertRaisesRegex(verifier.VerificationError, "exactly one"):
+                verifier.parse_apksigner(signer_output() + f"{label} certificate SHA-256 digest: {FINGERPRINT}\n")
+        with self.assertRaisesRegex(verifier.VerificationError, "Unsupported APK signer label"):
+            verifier.parse_apksigner(signer_output().replace("Signer #1", "Unknown Signer:"))
+
+    def test_rotation_and_hybrid_schemes_are_rejected(self):
+        for version in ("3.1", "3.2"):
+            output = signer_output(v3=True) + f"Verified using v{version} scheme: true\n"
+            with self.subTest(version=version), self.assertRaisesRegex(verifier.VerificationError, "not supported"):
+                verifier.parse_apksigner(output)
+
+    def test_scheme_label_must_match_verified_scheme(self):
+        for output in (signer_output(v3=False).replace("Signer #1", "V3.0 Signer:"),
+                       signer_output(v2=False, v3=True).replace("Signer #1", "V2 Signer:")):
+            with self.subTest(output=output), self.assertRaisesRegex(verifier.VerificationError, "requires a verified"):
+                verifier.parse_apksigner(output)
+
+    def test_malformed_signer_digest_is_rejected(self):
+        for digest in ("", "0" * 63, "g" * 64, FINGERPRINT + " unexpected"):
+            with self.subTest(digest=digest), self.assertRaisesRegex(verifier.VerificationError, "invalid certificate"):
+                verifier.parse_apksigner(signer_output(digest))
+
     def test_v1_only_signature_is_rejected(self):
         self.write_signer(signer_output(v2=False))
         self.assert_rejected("scheme v2 or newer")
