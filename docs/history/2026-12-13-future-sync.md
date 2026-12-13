@@ -53,6 +53,11 @@
 
 构建任务、确切提交、产物 SHA-256、实际签名证书和 Magic 一致性将在构建完成后追加到本节。构建成功不代表已完成真机安装验证。
 
+### 构建环境修正
+
+- 首次任务 [49049406489](https://github.com/goodbanner/HMA-OSS/actions/runs/49049406489) 对应 `94d8eef0`，在 Android SDK 初始化失败，未进入 Gradle 编译。`setup-android@v3` 的默认安装列表包含仓库已下架的 `tools`，日志为 `Failed to find package 'tools'`。
+- 已显式设置安装 `platform-tools`；其余项目 SDK 由 Gradle 按构建配置安装，并关闭无关许可证正文输出。
+
 ## 下次同步时的注意点
 
 1. 以本次上游基线 `5ccb9a7d` 比较后续上游，逐项检查四个定制文件，不要因为能自动合并就省略语义复核。
