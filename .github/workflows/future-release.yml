@@ -75,19 +75,17 @@ jobs:
           fi
           echo "releaseFile=$release_zip" >> "$GITHUB_OUTPUT"
 
-          version_name=$(basename "$release_zip" .zip)
-          echo "versionName=$version_name" >> "$GITHUB_OUTPUT"
-
           short_sha=$(git rev-parse --short HEAD)
           tag="future-${short_sha}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "releaseTitle=future-${version_name}" >> "$GITHUB_OUTPUT"
+          echo "releaseTitle=future-${short_sha}" >> "$GITHUB_OUTPUT"
 
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists, skipping creation"
+            echo "Release $tag already exists, updating assets"
+            gh release upload "$tag" "$release_zip" --clobber
           else
             gh release create "$tag" \
-              --title "future-${version_name}" \
+              --title "future-${short_sha}" \
               --notes "Automated release from \`future\` @ ${short_sha}" \
               --target "$GITHUB_SHA" \
               "$release_zip"
@@ -97,5 +95,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          name: ${{ steps.buildRelease.outputs.versionName }}
+          name: ${{ steps.buildRelease.outputs.tag }}
           path: ${{ steps.buildRelease.outputs.releaseFile }}
