@@ -33,11 +33,11 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Prepare local.properties
+      - name: Prepare env
         run: |
           touch local.properties
           mkdir -p ~/.config/.android
-          ln -sfn ~/.config/.android ~/.android
+          ln -s ~/.config/.android ~/.android
 
       - name: Cache gradle
         uses: actions/cache@v6
@@ -49,14 +49,16 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: Gradle prebuild
-        run: ./gradlew prebuild
-
       - name: Create debug keystore
         run: |
           if [ ! -f ~/.config/.android/debug.keystore ]; then
             keytool -genkey -v -keystore ~/.config/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+
+      - name: Gradle prebuild
+        run: |
+          echo 'org.gradle.jvmargs=-Xmx2048m' >> gradle.properties
+          ./gradlew prebuild
 
       - name: Build release ZIP
         id: buildRelease
